@@ -218,12 +218,6 @@ const _assessments = ['Culturama', 'Recognita', 'Solu', 'Inglês EF', 'Talkia', 
 const _etapaProc = ['Planejamento/EB', 'Inscrições', 'Ranking', 'Assessments', 'Dinâmica de Grupo', 'Painel Final', 'Entrevista', 'Entrevista com Cliente', 'Contínuo', 'Relatório Final', 'Projeto Concluído'];
 const _envioResp = ['Enviada', 'Não enviada'];
 const _respResp = ['Respondida', 'Não respondida'];
-const NPS_CICLO_ALT_KEY = 'Considerar_em_outro_ciclo';
-// true somente se a coluna existe na List_Pulse (resolvida por fetchSPChoices)
-function npsCicloAltDisponivel() {
-  const m = _spFieldMap[NPS_CICLO_ALT_KEY];
-  return !!m && m !== '__nonexistent__';
-}
 const PULSE_FIELDS = [
 // ── Identificação ──────────────────────────────────────────────────────────
 {
@@ -623,14 +617,6 @@ const PULSE_FIELDS = [
   k: 'NPS_cliente_3',
   l: 'NPS Cliente 3',
   t: 'number'
-}, {
-  // Coluna opcional na List_Pulse (criar com nome interno Considerar_em_outro_ciclo).
-  // Se a coluna não existir no SP, o app ignora o campo (leitura e gravação).
-  s: 'Pesquisas',
-  k: 'Considerar_em_outro_ciclo',
-  l: 'Considerar em outro ciclo',
-  t: 'select',
-  o: ['2025/2026', '2026/2027', '2027/2028', '2028/2029']
 },
 // ── Nicho e Perfil ────────────────────────────────────────────────────────
 {
@@ -996,7 +982,6 @@ function parseSPItem(item) {
     solucao: normFrente(item.FrenteNegocio || ''),
     // nova coluna Frente de Negócio (SP: FrenteNegocio)
     produto: item.Produto_Principal || '',
-    idMoskit: _idMoskitField && item[_idMoskitField] != null ? String(item[_idMoskitField]).trim() : '',
     farol: item.Farol_Vermelho || '',
     vagasTrab: Number(item[_spFieldMap['Vagas_Trabalhadas'] || 'Vagas_Trabalhadas']) || 0,
     vagasFech: Number(item[_spFieldMap['Vagas_Fechadas'] || 'Vagas_Fechadas']) || 0,
@@ -1036,14 +1021,6 @@ function buildSPPayload(project) {
   if (project.qtdVagas !== undefined && project.qtdVagas > 0) payload['Quantidade_Vagas_Prevista'] = project.qtdVagas;
   if (project.solucao !== undefined) payload['FrenteNegocio'] = project.solucao || null;
   if (project.produto !== undefined) payload['Produto_Principal'] = project.produto || null;
-  // ID Moskit: só grava se a coluna existir na List_Pulse (senão o SP rejeitaria o PATCH inteiro)
-  if (_idMoskitField && project.idMoskit !== undefined) {
-    const _mv = String(project.idMoskit == null ? '' : project.idMoskit).trim();
-    const _mt = _spFieldTypes[_idMoskitField];
-    if (_mv === '') payload[_idMoskitField] = null;
-    else if (_mt === 9 || _mt === 10) { const _mn = Number(_mv); if (!isNaN(_mn)) payload[_idMoskitField] = _mn; }
-    else payload[_idMoskitField] = _mv;
-  }
   if (project.head1 !== undefined) payload['Head_1'] = project.head1 || null;
   if (project.head2 !== undefined) payload['Head_2'] = project.head2 || null;
   if (project.head3 !== undefined) payload['Head_3'] = project.head3 || null;
@@ -1721,49 +1698,6 @@ const MOSKIT_COLS = [{
   fk: 'ciclo',
   type: 'select'
 }];
-// ─── ID Moskit + preenchimento a partir do Moskit (ProjectModal) ───────────────
-// Coluna opcional na List_Pulse: "ID_Moskit" (texto ou número). Detectada em fetchSPChoices.
-// Enquanto a coluna não existir, o app NÃO lê nem grava o ID (nenhum efeito no restante).
-let _idMoskitField = null;
-function _mskNorm(s) {
-  return String(s == null ? '' : s).replace(/^\uFEFF/, '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-}
-// Descobre, pelos cabeçalhos do CSV do Moskit, qual coluna usar para cada campo (retorna o nome ORIGINAL da coluna ou '')
-function moskitDetectCols(keys) {
-  const list = (keys || []).map(k => ({ k, n: _mskNorm(k) }));
-  const pick = (equals, includes) => {
-    for (const e of equals) { const h = list.find(x => x.n === e); if (h) return h.k; }
-    for (const i of includes || []) { const h = list.find(x => x.n.includes(i)); if (h) return h.k; }
-    return '';
-  };
-  return {
-    id: pick(['id', 'id do negocio', 'id negocio', 'id moskit']),
-    nome: pick(['nome', 'nome do negocio']),
-    empresa: pick([], ['empresa']),
-    produto: pick(['produto principal'], ['produto principal', 'produto']),
-    frente: pick([], ['frente']),
-    ciclo: pick([], ['ciclo orcamentario']),
-    codigo: pick(['codigo proposta', 'codigo da proposta', 'cod proposta', 'codigo do projeto', 'codigo projeto', 'numero da proposta', 'numero proposta', 'ct'], ['codigo proposta', 'codigo da proposta']),
-    publico: pick(['publico', 'publico alvo', 'publico do programa'], []),
-    tipo: pick(['tipo de programa', 'tipo programa', 'tipo do programa'], ['tipo de programa'])
-  };
-}
-// Garante que o valor atual (ex.: vindo do Moskit) apareça na lista de opções de um select
-function withCurrentOption(opts, cur) {
-  const list = Array.isArray(opts) ? opts : [];
-  const c = String(cur == null ? '' : cur).trim();
-  return c && !list.includes(c) ? [...list, c] : list;
-}
-// Casa um valor do Moskit com as opções de um select (ignora caixa/acentos/pontuação). Retorna a opção ou ''.
-function moskitPickChoice(val, options) {
-  const v = _mskNorm(val);
-  if (!v) return '';
-  const opts = (options || []).filter(o => o && String(o).trim() && String(o).trim() !== '-');
-  let m = opts.find(o => _mskNorm(o) === v);
-  if (m) return m;
-  const cont = opts.filter(o => { const n = _mskNorm(o); return n && (n.includes(v) || v.includes(n)); });
-  return cont.length === 1 ? cont[0] : '';
-}
 async function acquireTokenForResource(clientId, tenantId, scope) {
   const app = getMsalApp(clientId, tenantId);
   await app.initialize();
@@ -1889,9 +1823,6 @@ function parseViaoProjetos(raw) {
   const etapaIdx    = hdrRow.findIndex(v => /^etapa|^fase|^categ|^status/i.test(v));
   const headIdx     = hdrRow.findIndex(v => /^head$/i.test(v));
   const analistaIdx = hdrRow.findIndex(v => /^analista$/i.test(v));
-  // GSC não tem colunas de mês: tem um % fixo (coluna "% alocação GSC") aplicado a todo o período do Head
-  const gscIdx      = hdrRow.findIndex(v => /^gsc$/i.test(v));
-  const gscPctIdx   = hdrRow.findIndex(v => /^%.*(gsc|aloca)/i.test(v) || /^(gsc).*%/i.test(v));
 
   // ── Colunas de mês para Head e para Analista (por posição) ──
   const headMonthCols = [];
@@ -1938,9 +1869,7 @@ function parseViaoProjetos(raw) {
 
     const headName     = headIdx >= 0     ? norm(row[headIdx])     : '';
     const analistaName = analistaIdx >= 0 ? norm(row[analistaIdx]) : '';
-    const gscName      = gscIdx >= 0 ? norm(row[gscIdx]) : '';
-    const gscPct       = gscName && gscPctIdx >= 0 ? parsePct(row[gscPctIdx]) : 0;
-    if (!headName && !analistaName && !(gscName && gscPct > 0)) continue;
+    if (!headName && !analistaName) continue;
 
     const makeMonths = (colDefs) => {
       const m = {};
@@ -1951,17 +1880,6 @@ function parseViaoProjetos(raw) {
 
     if (headName)     rows.push({projeto:lastProjeto, etapa:lastEtapa, person:headName,     visao:'Head',     months:makeMonths(headMonthCols)});
     if (analistaName) rows.push({projeto:lastProjeto, etapa:lastEtapa, person:analistaName, visao:'Analista', months:makeMonths(analistaMonthCols)});
-    if (gscName && gscPct > 0) {
-      // Do 1º ao último mês com alocação de Head nesta linha, repete o mesmo % do GSC (meses intermediários sem Head também recebem)
-      const gm = {};
-      monthLabels.forEach(ml => { gm[ml] = 0; });
-      let first = -1, last = -1;
-      headMonthCols.forEach(({idx}, k) => {
-        if (parsePct(row[idx]) > 0) { if (first < 0) first = k; last = k; }
-      });
-      if (first >= 0) for (let k = first; k <= last; k++) gm[headMonthCols[k].label] = gscPct;
-      rows.push({projeto:lastProjeto, etapa:lastEtapa, person:gscName, visao:'GSC', months:gm});
-    }
   }
 
   return {rows, monthLabels};
@@ -1977,18 +1895,6 @@ function AlocacaoSimplificadaView({
   const [error, setError] = useState(null);
   const [diagMsg, setDiagMsg] = useState(null);
   const [lastUpd, setLastUpd] = useState(null);
-  // Pessoas expandidas (chave = Categoria|Pessoa). Vazio = tudo recolhido (só Categoria + Pessoa).
-  const [expandidos, setExpandidos] = useState(() => new Set());
-  const pKey = r => (r.visao || '') + '|' + r.person;
-  const colapsado = r => !expandidos.has(pKey(r));
-  function toggleRecolher(r) {
-    const k = pKey(r);
-    setExpandidos(prev => {
-      const n = new Set(prev);
-      if (n.has(k)) n.delete(k);else n.add(k);
-      return n;
-    });
-  }
   useEffect(() => {
     load();
   }, []);
@@ -2022,9 +1928,6 @@ function AlocacaoSimplificadaView({
       rows,
       monthLabels
     } = data;
-    function visaoRank(v) {
-      return v === 'Head' ? 0 : v === 'GSC' ? 1 : 2;
-    }
     function catRank(etapa) {
       if (etapa === 'Em trabalho') return 0;
       if (etapa === 'Altíssima Chance') return 1;
@@ -2048,48 +1951,39 @@ function AlocacaoSimplificadaView({
     const groups = {};
     rows.forEach(row => {
       const etapaNorm = normalizeEtapa(row.etapa);
-      const key = `${row.visao}|||${row.person}|||${etapaNorm}`;
+      const key = `${row.person}|||${etapaNorm}`;
       if (!groups[key]) {
         groups[key] = {
           person: row.person,
           etapa: etapaNorm,
           visao: row.visao,
-          projs: {},
+          projects: new Set(),
           months: {}
         };
         monthLabels.forEach(m => {
           groups[key].months[m] = 0;
         });
       }
-      // Uma linha por projeto: soma os meses quando o mesmo projeto aparece em mais de uma linha do Excel
-      const projNome = row.projeto || '(sem projeto)';
-      if (!groups[key].projs[projNome]) {
-        groups[key].projs[projNome] = {};
-        monthLabels.forEach(m => {
-          groups[key].projs[projNome][m] = 0;
-        });
-      }
+      if (row.projeto) groups[key].projects.add(row.projeto);
       monthLabels.forEach(m => {
         groups[key].months[m] = (groups[key].months[m] || 0) + (row.months[m] || 0);
-        groups[key].projs[projNome][m] += row.months[m] || 0;
       });
     });
 
     // Agrupar por pessoa
     const byPerson = {};
     Object.values(groups).forEach(g => {
-      const pk = `${g.visao}|||${g.person}`;
-      if (!byPerson[pk]) byPerson[pk] = {
+      if (!byPerson[g.person]) byPerson[g.person] = {
         person: g.person,
         visao: g.visao,
         cats: []
       };
-      byPerson[pk].cats.push(g);
+      byPerson[g.person].cats.push(g);
     });
 
-    // Ordenar pessoas: Head, GSC, Analista; dentro de cada categoria, ordem alfabética
+    // Ordenar pessoas: Head primeiro, depois alpha
     const sortedPeople = Object.values(byPerson).sort((a, b) => {
-      if (a.visao !== b.visao) return visaoRank(a.visao) - visaoRank(b.visao);
+      if (a.visao !== b.visao) return a.visao === 'Head' ? -1 : 1;
       return a.person.localeCompare(b.person, 'pt-BR');
     });
     const consolidated = [];
@@ -2105,7 +1999,7 @@ function AlocacaoSimplificadaView({
         totalMonths[m] = 0;
       });
       cats.forEach(c => {
-        Object.keys(c.projs).forEach(p => totalProjs.add(p));
+        c.projects.forEach(p => totalProjs.add(p));
         monthLabels.forEach(m => {
           totalMonths[m] += c.months[m] || 0;
         });
@@ -2118,17 +2012,16 @@ function AlocacaoSimplificadaView({
         projects: [...totalProjs],
         months: totalMonths
       });
-      cats.forEach(c => Object.keys(c.projs).sort((a, b) => a.localeCompare(b, 'pt-BR')).forEach(projNome => consolidated.push({
+      cats.forEach(c => consolidated.push({
         isTotal: false,
         person,
         visao: c.visao || visao,
         etapa: c.etapa,
-        projeto: projNome,
-        projects: [projNome],
+        projects: [...c.projects],
         months: {
-          ...c.projs[projNome]
+          ...c.months
         }
-      })));
+      }));
     });
     return {
       consolidated,
@@ -2158,19 +2051,11 @@ function AlocacaoSimplificadaView({
     className: "text-lg font-bold text-slate-800"
   }, "Alocação Simplificada"), lastUpd && /*#__PURE__*/React.createElement("p", {
     className: "text-xs text-slate-400 mt-0.5"
-  }, "Atualizado às ", lastUpd.toLocaleTimeString('pt-BR'), " · leitura ao vivo do Excel")), /*#__PURE__*/React.createElement("div", {
-    className: "flex items-center gap-2"
-  }, consolidated.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
-    onClick: () => setExpandidos(new Set(consolidated.filter(r => r.isTotal).map(pKey))),
-    className: "text-xs border border-slate-200 px-3 py-1.5 rounded-lg text-slate-600 hover:border-indigo-300 hover:text-indigo-600 transition"
-  }, "▾ Expandir tudo"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => setExpandidos(new Set()),
-    className: "text-xs border border-slate-200 px-3 py-1.5 rounded-lg text-slate-600 hover:border-indigo-300 hover:text-indigo-600 transition"
-  }, "▸ Recolher tudo")), /*#__PURE__*/React.createElement("button", {
+  }, "Atualizado às ", lastUpd.toLocaleTimeString('pt-BR'), " · leitura ao vivo do Excel")), /*#__PURE__*/React.createElement("button", {
     onClick: load,
     disabled: loading,
     className: "text-xs border border-slate-200 px-3 py-1.5 rounded-lg text-slate-600 hover:border-indigo-300 hover:text-indigo-600 transition disabled:opacity-40 flex items-center gap-1.5"
-  }, loading ? '⏳ Carregando…' : '🔄 Atualizar Excel'))), error && /*#__PURE__*/React.createElement("div", {
+  }, loading ? '⏳ Carregando…' : '🔄 Atualizar Excel')), error && /*#__PURE__*/React.createElement("div", {
     className: "bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm mb-4"
   }, "⚠️ ", error), diagMsg && /*#__PURE__*/React.createElement("div", {
     className: "bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-3 text-xs mb-4"
@@ -2192,43 +2077,40 @@ function AlocacaoSimplificadaView({
     className: "bg-slate-700"
   }, /*#__PURE__*/React.createElement("th", {
     className: "text-left px-3 py-2.5 font-semibold text-white whitespace-nowrap sticky left-0 bg-slate-700 z-10 border-r border-slate-600 min-w-20"
-  }, "Categoria"), /*#__PURE__*/React.createElement("th", {
+  }, "Visão"), /*#__PURE__*/React.createElement("th", {
     className: "text-left px-3 py-2.5 font-semibold text-white whitespace-nowrap min-w-28"
   }, "Pessoa"), /*#__PURE__*/React.createElement("th", {
     className: "text-left px-3 py-2.5 font-semibold text-white whitespace-nowrap min-w-36"
-  }, "Total / Etapa"), /*#__PURE__*/React.createElement("th", {
+  }, "Etapa"), /*#__PURE__*/React.createElement("th", {
     className: "text-left px-3 py-2.5 font-semibold text-white whitespace-nowrap min-w-48"
-  }, "Projeto"), monthLabels.map(m => /*#__PURE__*/React.createElement("th", {
+  }, "Projetos consolidados"), monthLabels.map(m => /*#__PURE__*/React.createElement("th", {
     key: m,
     className: "text-center px-2 py-2.5 font-semibold text-white whitespace-nowrap min-w-14"
   }, m)))), /*#__PURE__*/React.createElement("tbody", null, consolidated.map((row, i) => {
-    if (!row.isTotal && colapsado(row)) return null;
     const border = row.isTotal ? 'border-t-2 border-emerald-200' : 'border-b border-slate-100';
     return /*#__PURE__*/React.createElement("tr", {
       key: i,
-      onClick: row.isTotal ? () => toggleRecolher(row) : undefined,
-      title: row.isTotal ? (colapsado(row) ? 'Clique para expandir os projetos' : 'Clique para recolher os projetos') : undefined,
-      className: `${border} ${row.isTotal ? 'bg-emerald-50 cursor-pointer hover:bg-emerald-100' : ''} transition-colors ${row.isTotal ? '' : 'hover:bg-slate-50'}`
+      className: `${border} ${row.isTotal ? 'bg-emerald-50' : ''} transition-colors ${row.isTotal ? '' : 'hover:bg-slate-50'}`
     }, /*#__PURE__*/React.createElement("td", {
       className: `px-3 py-2 whitespace-nowrap sticky left-0 z-10 border-r border-slate-100 ${row.isTotal ? 'bg-emerald-50 font-semibold text-slate-800' : 'bg-white text-slate-500'}`
     }, row.visao || '—'), /*#__PURE__*/React.createElement("td", {
       className: `px-3 py-2 whitespace-nowrap ${row.isTotal ? 'font-bold text-slate-900' : 'text-slate-700'}`
-    }, row.isTotal && /*#__PURE__*/React.createElement("span", {
-      className: "inline-block w-4 text-slate-500"
-    }, colapsado(row) ? '▸' : '▾'), row.person), /*#__PURE__*/React.createElement("td", {
+    }, row.person), /*#__PURE__*/React.createElement("td", {
       className: `px-3 py-2 whitespace-nowrap ${row.isTotal ? 'font-bold text-slate-900' : 'text-slate-600'}`
     }, row.etapa), /*#__PURE__*/React.createElement("td", {
-      className: `px-3 py-2 max-w-sm text-slate-600 ${row.isTotal ? 'font-semibold' : ''}`,
-      title: row.isTotal ? row.projects.join('; ') : row.projeto
+      className: `px-3 py-2 max-w-xs text-slate-600 ${row.isTotal ? 'font-semibold' : ''}`,
+      title: row.projects.join('; ')
     }, /*#__PURE__*/React.createElement("span", {
       className: "block truncate"
-    }, row.isTotal ? 'Todos os projetos (' + row.projects.length + ')' : row.projeto)), monthLabels.map(m => /*#__PURE__*/React.createElement("td", {
+    }, row.projects.length ? row.projects.join('; ') : /*#__PURE__*/React.createElement("span", {
+      className: "text-slate-300"
+    }, "—"))), monthLabels.map(m => /*#__PURE__*/React.createElement("td", {
       key: m,
       className: `px-2 py-2 text-center whitespace-nowrap ${row.isTotal ? 'bg-emerald-50' : ''}`
     }, pctBadge(row.months[m] || 0, row.isTotal))));
   })))), /*#__PURE__*/React.createElement("div", {
     className: "px-4 py-2.5 border-t border-slate-100 text-xs text-slate-400"
-  }, consolidated.filter(r => r.isTotal).length, " pessoas ·", ' ', consolidated.filter(r => !r.isTotal).length, " linhas de projeto ·", ' ', "fonte: ", ALLOC_SIMPL_REL.split('/').pop(), " → ", ALLOC_SIMPL_SHEET)));
+  }, consolidated.filter(r => r.isTotal).length, " pessoas ·", ' ', consolidated.filter(r => !r.isTotal).length, " linhas de etapa ·", ' ', "fonte: ", ALLOC_SIMPL_REL.split('/').pop(), " → ", ALLOC_SIMPL_SHEET)));
 }
 
 function calcNpsMetrics(rows, scoreCol) {
@@ -3123,11 +3005,7 @@ async function fetchSPList(token, siteUrl, listName) {
   // (ex: NPS_x005f_cliente_x005f_1). Sem o nome correto, o $select retorna null silenciosamente.
   const NPS_KEYS = ['NPS_cliente_1', 'NPS_cliente_2', 'NPS_cliente_3', 'Etapa_Processo', 'ID_do_Programa_ATS'];
   const extraNPS = NPS_KEYS.map(k => _spFieldMap[k] || k).filter(n => n && n !== '__nonexistent__' && !SP_SELECT.includes(n)).join(',');
-  // "Considerar em outro ciclo": só entra no $select se a coluna foi confirmada no SP (evita 400 que derrubaria a lista toda)
-  const extraCiclo = npsCicloAltDisponivel() && !SP_SELECT.includes(_spFieldMap[NPS_CICLO_ALT_KEY]) ? ',' + _spFieldMap[NPS_CICLO_ALT_KEY] : '';
-  // ID Moskit: só entra no $select se a coluna foi confirmada no SP (evita 400 que derrubaria a lista toda)
-  const extraMsk = _idMoskitField && !SP_SELECT.includes(_idMoskitField) ? ',' + _idMoskitField : '';
-  const sel = SP_SELECT + extraFN + (extraCF ? ',' + extraCF : '') + (extraNPS ? ',' + extraNPS : '') + extraCiclo + extraMsk;
+  const sel = SP_SELECT + extraFN + (extraCF ? ',' + extraCF : '') + (extraNPS ? ',' + extraNPS : '');
   let items = [],
     url = `${base}/items?$select=${encodeURIComponent(sel)}&$top=500`;
   while (url) {
@@ -3707,10 +3585,6 @@ async function fetchSPChoices(token, siteUrl, listName) {
 
     // Separa campos graváveis
     const writable = allFields.filter(f => !f.ReadOnlyField && SP_WRITABLE_TYPES.has(f.FieldTypeKind));
-    // Coluna "ID Moskit" (opcional): só passa a ser usada se existir e for gravável
-    _idMoskitField = null;
-    const _idm = writable.find(sf => _normMatch(sf.InternalName) === 'idmoskit' || _normMatch(sf.StaticName) === 'idmoskit' || _normMatch(sf.Title) === 'idmoskit');
-    if (_idm) _idMoskitField = _idm.InternalName || _idm.StaticName;
     writable.forEach(f => {
       if (f.InternalName) _spValidFields.add(f.InternalName);
       if (f.StaticName) _spValidFields.add(f.StaticName);
@@ -3887,80 +3761,6 @@ async function loadUnifiedSMResponses() {
     }
   }
   return rows;
-}
-
-// ─── NPS de clientes via SurveyMonkey (automação ciclo 2026/2027+) ─────────────────
-// Regra: coletor (nome) == Nome_Programa da Pulse (comparação exata, ignorando caixa e espaços repetidos).
-// Existindo nota no survey para o programa → usa SOMENTE o survey; senão cai nos campos NPS_cliente_1/2/3 da Pulse.
-const SM_NPS_CLIENTE_SURVEYS = [
-  { id: '290605672', q: '517221071', label: 'Programa Customizado' },
-  { id: '515915835', q: '166426440', label: 'Vaga pontual ou E&L' },
-  { id: '527832652', q: '294662558', label: 'Unificada Seleção + EB' },
-  { id: '528240801', q: '299726992', label: 'Programa EB' }
-];
-const NPS_SM_CICLO_INICIO = 2026; // ciclos com início >= 2026 usam o survey
-function normColetorNome(s) {
-  return String(s == null ? '' : s).replace(/[ \t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-// A pergunta de NPS é texto livre: aceita "10", "9 - ótimo", "8,0", "nota 7"; descarta o resto.
-function parseNpsNota(txt) {
-  const t = String(txt == null ? '' : txt).trim();
-  if (!t) return null;
-  let m = t.match(/^(\d{1,2})(?:[.,]\d+)?(?!\d)/);
-  if (m) { const n = Number(m[1]); return n >= 0 && n <= 10 ? n : null; }
-  const toks = t.match(/\d+(?:[.,]\d+)?/g);
-  if (toks && toks.length === 1) { const n = Math.floor(Number(toks[0].replace(',', '.'))); return n >= 0 && n <= 10 ? n : null; }
-  return null;
-}
-function cicloAnoInicio(ciclo) {
-  const m = String(ciclo || '').match(/(\d{4})/);
-  return m ? Number(m[1]) : null;
-}
-// Retorna { byName: { chaveNormalizada: {nome, notas:[], ultima, pesquisa} }, falhas:[...] }
-async function loadClientNpsSM() {
-  const byName = {};
-  const falhas = [];
-  for (const sv of SM_NPS_CLIENTE_SURVEYS) {
-    try {
-      const colMap = {};
-      for (let pg = 1; pg <= 10; pg++) {
-        const cr = await smFetch('/surveys/' + sv.id + '/collectors?per_page=100&page=' + pg);
-        (cr.data || []).forEach(c => { colMap[c.id] = c.name || ''; });
-        if ((cr.data || []).length < 100) break;
-      }
-      const first = await smFetch('/surveys/' + sv.id + '/responses/bulk?per_page=100&page=1');
-      const totalPages = Math.ceil((first.total || 0) / 100);
-      const all = [...(first.data || [])];
-      for (let p = 2; p <= totalPages; p++) {
-        const r = await smFetch('/surveys/' + sv.id + '/responses/bulk?per_page=100&page=' + p);
-        all.push(...(r.data || []));
-        if (p % 10 === 0 && p < totalPages) await new Promise(res => setTimeout(res, 300));
-      }
-      for (const resp of all) {
-        const nome = colMap[resp.collector_id];
-        if (!nome) continue;
-        let nota = null;
-        for (const page of (resp.pages || [])) {
-          for (const q of (page.questions || [])) {
-            if (q.id !== sv.q) continue;
-            for (const a of (q.answers || [])) {
-              const n = parseNpsNota(a.text);
-              if (n !== null) nota = n;
-            }
-          }
-        }
-        if (nota === null) continue;
-        const key = normColetorNome(nome);
-        if (!byName[key]) byName[key] = { nome: String(nome).trim(), notas: [], ultima: '', pesquisa: sv.label };
-        byName[key].notas.push(nota);
-        const d = resp.date_modified || resp.date_created || '';
-        if (d > byName[key].ultima) byName[key].ultima = d;
-      }
-    } catch (e) {
-      falhas.push(sv.label + ': ' + e.message);
-    }
-  }
-  return { byName, falhas };
 }
 
 // ─── Candidate survey helpers ──────────────────────────────────────────────────────
@@ -6691,7 +6491,7 @@ function App() {
           const v = project.pulseData[f.k];
           const isEmpty = v === '' || v === null || v === undefined;
           // Campos NPS permitem envio de null para limpar o valor no SP
-          const isNpsField = f.k === 'NPS_cliente_1' || f.k === 'NPS_cliente_2' || f.k === 'NPS_cliente_3' || f.k === NPS_CICLO_ALT_KEY;
+          const isNpsField = f.k === 'NPS_cliente_1' || f.k === 'NPS_cliente_2' || f.k === 'NPS_cliente_3';
           if (isEmpty) {
             if (isNpsField) {
               payload[spKey] = null;
@@ -7199,7 +6999,7 @@ function App() {
     );
   }
 
-  // ── Modelos e Materiais A&S (hub_as) module ──
+  // ── Hub A&S (modelos e materiais) module ──
   const HUB_AS_URL = 'https://companhiadetalentos.com.br/ferramentas_as/';
   if (module === 'hub_as') {
     return React.createElement("div", { style:{display:'flex',flexDirection:'column',height:'100vh',overflow:'hidden'} },
@@ -7407,7 +7207,7 @@ function AppHeader({
     className: "w-7 h-7 bg-indigo-600 rounded-lg flex items-center justify-center text-white text-xs font-bold"
   }, "CT"), /*#__PURE__*/React.createElement("span", {
     className: "text-base font-bold text-slate-800"
-  }, module === 'pulse' ? 'Pulse' : module === 'gestao' ? 'Gestão A&S' : module === 'calendar' ? 'Calendário' : module === 'analytics' ? 'Analytics' : module === 'clientes' ? 'Clientes × Frentes' : module === 'nps' ? 'NPS' : module === 'cx' ? 'CX — Analytics' : module === 'cx_atend' ? 'CX — Atendimento' : module === 'escopo' ? 'Vagas: Escopo, Requisitos e Remuneração' : module === 'inscricoes' ? 'Pessoas Inscritas' : module === 'globe_fotografia' ? 'Globe Fotografia' : module === 'parceiros' ? 'Painel de Parceiros' : module === 'sistema_hunting' ? 'Sistema Hunting' : module === 'hub_as' ? 'Modelos e Materiais A&S' : MODULE_CONFIGS[module]?.label || 'Alocação'), module === 'sistema_hunting' && /*#__PURE__*/React.createElement("span", {
+  }, module === 'pulse' ? 'Pulse' : module === 'gestao' ? 'Gestão A&S' : module === 'calendar' ? 'Calendário' : module === 'analytics' ? 'Analytics' : module === 'clientes' ? 'Clientes × Frentes' : module === 'nps' ? 'NPS' : module === 'cx' ? 'CX — Analytics' : module === 'cx_atend' ? 'CX — Atendimento' : module === 'escopo' ? 'Vagas: Escopo, Requisitos e Remuneração' : module === 'inscricoes' ? 'Pessoas Inscritas' : module === 'globe_fotografia' ? 'Globe Fotografia' : module === 'parceiros' ? 'Painel de Parceiros' : module === 'sistema_hunting' ? 'Sistema Hunting' : module === 'hub_as' ? 'Hub A&S' : MODULE_CONFIGS[module]?.label || 'Alocação'), module === 'sistema_hunting' && /*#__PURE__*/React.createElement("span", {
     className: "text-xs text-slate-500 ml-2"
   }, "Link para o acesso dos agentes: ", /*#__PURE__*/React.createElement("a", {
     href: "https://companhiadetalentos.com.br/cia_hunting/hunting-agentes.html",
@@ -7755,7 +7555,10 @@ async function parcRunOps(token, siteUrl, entityType, ops, onProgress, continueO
   return failures;
 }
 async function base44FetchEmpresas(appId, apiKey) {
-  const r = await fetch(`https://base44.app/api/apps/${encodeURIComponent(appId || BASE44_DEFAULT_APP_ID)}/entities/Empresa?limit=2000`, { headers: { api_key: apiKey } });
+  const url = `https://base44.app/api/apps/${encodeURIComponent(appId || BASE44_DEFAULT_APP_ID)}/entities/Empresa?limit=2000`;
+  // Tokens pessoais (b44u_...) usam Authorization: Bearer; chaves legadas usam o cabeçalho api_key. Tenta Bearer e, se recusar, api_key.
+  let r = await fetch(url, { headers: { Authorization: 'Bearer ' + apiKey } });
+  if (r.status === 401 || r.status === 403) { try { const r2 = await fetch(url, { headers: { api_key: apiKey } }); if (r2.ok) r = r2; } catch (e) { /* mantém a resposta do Bearer */ } }
   if (!r.ok) throw new Error('Base44 respondeu HTTP ' + r.status + (r.status === 401 || r.status === 403 ? ' (chave inválida ou sem permissão)' : ''));
   const j = await r.json();
   if (!Array.isArray(j)) throw new Error('Resposta inesperada do Base44');
@@ -10586,7 +10389,7 @@ function HomeScreen({
     d: "M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"
   }))), /*#__PURE__*/React.createElement("h2", {
     className: "text-xl font-bold text-slate-900 mb-2"
-  }, "Modelos e Materiais A&S"), /*#__PURE__*/React.createElement("p", {
+  }, "Hub A&S (modelos e materiais)"), /*#__PURE__*/React.createElement("p", {
     className: "text-sm text-slate-500 leading-relaxed"
   }, "Modelos, templates e materiais de apoio para os processos de Avaliação e Seleção."), /*#__PURE__*/React.createElement("div", {
     className: "mt-6 flex items-center text-sm font-semibold text-rose-600 group-hover:text-rose-700"
@@ -11624,13 +11427,6 @@ function ProjectModal({
   const [qtdVagas, setQtdVagas] = useState(project?.qtdVagas || '');
   const [solucao, setSolucao] = useState(project?.solucao || moduleConfig?.frente || '');
   const [produto, setProduto] = useState(project?.produto || '');
-  // ID Moskit + preenchimento automático a partir do Moskit (todos os campos continuam editáveis)
-  const [idMoskit, setIdMoskit] = useState(project?.idMoskit || '');
-  const [moskitRows, setMoskitRows] = useState([]);
-  const [moskitInfo, setMoskitInfo] = useState(null); // {ok, msg}
-  const [moskitHints, setMoskitHints] = useState({}); // valor do Moskit que não casou com as opções do select
-  const [formError, setFormError] = useState('');
-  const moskitAutoRef = React.useRef(false);
   // Moskit clients + frentes (lazy-loaded)
   const [moskitClients, setMoskitClients] = useState([]);
   const [moskitFrentes, setMoskitFrentes] = useState([]);
@@ -11642,7 +11438,6 @@ function ProjectModal({
         skipEmptyLines: true
       });
       if (!parsed?.data || !parsed.data.length) return;
-      setMoskitRows(parsed.data);
       const keys = Object.keys(parsed.data[0] || {});
       // Empresas (clientes)
       const empCol = keys.find(k => k.toLowerCase().includes('empresa'));
@@ -11792,76 +11587,8 @@ function ProjectModal({
       };
     });
   }
-  const mskCols = React.useMemo(() => moskitDetectCols(moskitRows.length ? Object.keys(moskitRows[0]) : []), [moskitRows]);
-  const moskitProdutos = React.useMemo(() => mskCols.produto ? [...new Set(moskitRows.map(r => String(r[mskCols.produto] || '').trim()).filter(Boolean))].sort() : [], [moskitRows, mskCols]);
-  // Aplica uma linha do Moskit no formulário.
-  // overwrite=true (novo projeto, via "Buscar no Moskit"): substitui; false: só preenche campos VAZIOS (nunca sobrescreve o que já está salvo).
-  function applyMoskitRow(row, overwrite) {
-    const c = moskitDetectCols(Object.keys(row || {}));
-    const get = k => k ? String(row[k] == null ? '' : row[k]).trim() : '';
-    const hints = {};
-    const fill = (cur, setter, val) => {
-      if (val && (overwrite || !String(cur || '').trim())) setter(val);
-    };
-    const idv = get(c.id);
-    if (idv) setIdMoskit(idv);
-    if (overwrite) {
-      setTitle(get(c.nome) || '');
-      setCiclo(get(c.ciclo) || '');
-    } else {
-      fill(title, setTitle, get(c.nome));
-      fill(ciclo, setCiclo, get(c.ciclo));
-    }
-    fill(solucao, setSolucao, get(c.frente));
-    if (overwrite) {
-      // Novo projeto escolhendo um negócio do Moskit: o que o Moskit não informa fica vazio (preenchimento manual),
-      // para não carregar valores de uma escolha anterior.
-      setProduto(get(c.produto));
-      setCodigoProposta(get(c.codigo));
-    } else {
-      fill(produto, setProduto, get(c.produto));
-      fill(codigoProposta, setCodigoProposta, get(c.codigo));
-    }
-    const pubV = get(c.publico);
-    // O Moskit tem prioridade: se o valor casa com uma opção da lista, usa a opção; senão usa o valor do Moskit como está (e ele entra na lista).
-    const _pubOpts = spChoices?.Publico || _publico;
-    const pubM = pubV ? (moskitPickChoice(pubV, _pubOpts) || pubV) : '';
-    if (overwrite) setPublico(pubM);else if (pubM && !publico) setPublico(pubM);
-    if (pubM && !_pubOpts.includes(pubM)) hints.publico = pubM;
-    const tipV = get(c.tipo);
-    const _tipOpts = spChoices?.Tipo_Programa || _tipoProg;
-    const tipM = tipV ? (moskitPickChoice(tipV, _tipOpts) || tipV) : '';
-    if (overwrite) setTipoProg(tipM);else if (tipM && !tipoProg) setTipoProg(tipM);
-    if (tipM && !_tipOpts.includes(tipM)) hints.tipo = tipM;
-    setMoskitHints(hints);
-    setMoskitInfo({ ok: true, msg: 'Vinculado ao Moskit' + (get(c.nome) ? ': ' + get(c.nome) : '') + (idv ? ' (ID ' + idv + ')' : '') });
-  }
-  function lookupMoskitId() {
-    const id = String(idMoskit || '').trim();
-    if (!id) { setMoskitInfo(null); return; }
-    if (!moskitRows.length) { setMoskitInfo({ ok: false, msg: 'Base do Moskit ainda não carregada.' }); return; }
-    const row = moskitRows.find(r => String(r[mskCols.id] || '').trim() === id);
-    if (!row) { setMoskitHints({}); setMoskitInfo({ ok: false, msg: 'ID não encontrado na base do Moskit — preencha os campos manualmente.' }); return; }
-    applyMoskitRow(row, false);
-  }
-  // Projeto já vinculado (tem ID Moskit): ao abrir, completa só os campos vazios com os dados do Moskit
-  useEffect(() => {
-    if (moskitAutoRef.current || !moskitRows.length) return;
-    moskitAutoRef.current = true;
-    if (project?.idMoskit && String(project.idMoskit).trim()) {
-      const row = moskitRows.find(r => String(r[mskCols.id] || '').trim() === String(project.idMoskit).trim());
-      if (row) applyMoskitRow(row, false);else setMoskitInfo({ ok: false, msg: 'ID ' + project.idMoskit + ' não encontrado na base do Moskit.' });
-    }
-  }, [moskitRows]);
   function handleSave() {
     if (!title.trim()) return;
-    if (!codigoProposta.trim()) {
-      setFormError('Código Proposta é obrigatório.');
-      const el = document.getElementById('pj-codigo-proposta');
-      if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); }
-      return;
-    }
-    setFormError('');
     const filteredA = analysts.filter(a => a.trim());
     const filteredH = heads.filter(h => h.trim());
     const filteredPhases = {};
@@ -11900,8 +11627,6 @@ function ProjectModal({
       qtdVagas: Number(qtdVagas) || 0,
       solucao: normFrente(solucao),
       produto,
-      idMoskit: String(idMoskit || '').trim(),
-      pulseData: project?.pulseData,
       source,
       analysts: filteredA,
       phases: filteredPhases,
@@ -11932,7 +11657,7 @@ function ProjectModal({
     className: "flex items-center justify-between mb-3"
   }, /*#__PURE__*/React.createElement("h3", {
     className: "text-xs font-bold text-slate-400 uppercase tracking-widest"
-  }, "Informações Gerais"), /*#__PURE__*/React.createElement("button", {
+  }, "Informações Gerais"), !project && /*#__PURE__*/React.createElement("button", {
     type: "button",
     onClick: () => setShowMoskit(true),
     className: "text-xs text-indigo-600 hover:text-indigo-800 font-semibold border border-indigo-200 px-2.5 py-1 rounded-lg hover:bg-indigo-50 transition flex items-center gap-1"
@@ -12006,42 +11731,11 @@ function ProjectModal({
     value: o
   }, o)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
-  }, "ID Moskit"), /*#__PURE__*/React.createElement("input", {
-    value: idMoskit,
-    onChange: e => {
-      setIdMoskit(e.target.value);
-      setMoskitInfo(null);
-    },
-    onBlur: lookupMoskitId,
-    onKeyDown: e => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        lookupMoskitId();
-      }
-    },
-    inputMode: "numeric",
-    className: "w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200",
-    placeholder: "ID do negócio no Moskit"
-  }), moskitInfo && /*#__PURE__*/React.createElement("p", {
-    className: `text-xs mt-1 ${moskitInfo.ok ? 'text-emerald-600' : 'text-amber-600'}`
-  }, moskitInfo.msg), !_idMoskitField && /*#__PURE__*/React.createElement("p", {
-    className: "text-xs mt-1 text-amber-600"
-  }, "A coluna ID_Moskit ainda não existe na List_Pulse — o ID não será gravado até ela ser criada.")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    className: "block text-xs font-medium text-slate-600 mb-1"
-  }, "Código Proposta ", /*#__PURE__*/React.createElement("span", {
-    className: "text-red-500"
-  }, "*")), /*#__PURE__*/React.createElement("input", {
-    id: "pj-codigo-proposta",
+  }, "Código Proposta"), /*#__PURE__*/React.createElement("input", {
     value: codigoProposta,
-    onChange: e => {
-      setCodigoProposta(e.target.value);
-      if (formError) setFormError('');
-    },
-    className: `w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200 ${formError ? 'border-red-400 bg-red-50' : 'border-slate-300'}`,
-    placeholder: "Obrigatório"
-  }), formError && /*#__PURE__*/React.createElement("p", {
-    className: "text-xs mt-1 text-red-600"
-  }, formError)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    onChange: e => setCodigoProposta(e.target.value),
+    className: "w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
   }, "Público"), /*#__PURE__*/React.createElement("select", {
     value: publico,
@@ -12049,12 +11743,10 @@ function ProjectModal({
     className: "w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200"
   }, /*#__PURE__*/React.createElement("option", {
     value: ""
-  }, "—"), withCurrentOption(spChoices?.Publico || _publico, publico).map(o => /*#__PURE__*/React.createElement("option", {
+  }, "—"), (spChoices?.Publico || _publico).map(o => /*#__PURE__*/React.createElement("option", {
     key: o,
     value: o
-  }, o))), moskitHints.publico && publico === moskitHints.publico && /*#__PURE__*/React.createElement("p", {
-    className: "text-xs mt-1 text-amber-600"
-  }, "Valor do Moskit: \u201c", moskitHints.publico, "\u201d (fora da lista atual do SharePoint; será gravado como está).")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+  }, o)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
   }, "Pedra"), /*#__PURE__*/React.createElement("select", {
     value: pedra,
@@ -12094,12 +11786,10 @@ function ProjectModal({
     className: "w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200"
   }, /*#__PURE__*/React.createElement("option", {
     value: ""
-  }, "—"), withCurrentOption(spChoices?.Tipo_Programa || _tipoProg, tipoProg).map(o => /*#__PURE__*/React.createElement("option", {
+  }, "—"), (spChoices?.Tipo_Programa || _tipoProg).map(o => /*#__PURE__*/React.createElement("option", {
     key: o,
     value: o
-  }, o))), moskitHints.tipo && tipoProg === moskitHints.tipo && /*#__PURE__*/React.createElement("p", {
-    className: "text-xs mt-1 text-amber-600"
-  }, "Valor do Moskit: \u201c", moskitHints.tipo, "\u201d — (fora da lista atual do SharePoint; será gravado como está).")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+  }, o)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
   }, "Qtd. Vagas Previstas"), /*#__PURE__*/React.createElement("input", {
     type: "number",
@@ -12125,15 +11815,9 @@ function ProjectModal({
   }, "Produto Principal"), /*#__PURE__*/React.createElement("input", {
     value: produto,
     onChange: e => setProduto(e.target.value),
-    list: "produtoDatalist",
     className: "w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200",
-    placeholder: "Vem do Moskit — editável"
-  }), /*#__PURE__*/React.createElement("datalist", {
-    id: "produtoDatalist"
-  }, moskitProdutos.map(v => /*#__PURE__*/React.createElement("option", {
-    key: v,
-    value: v
-  })))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    placeholder: "Buscar no Moskit"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
   }, "GSC"), /*#__PURE__*/React.createElement("input", {
     value: ka,
@@ -12151,8 +11835,10 @@ function ProjectModal({
     tenantId: tenantId,
     onClose: () => setShowMoskit(false),
     onSelect: row => {
-      // Novo projeto: preenche tudo; projeto existente: só vincula o ID e completa campos vazios
-      applyMoskitRow(row, !project);
+      setTitle(row['Nome'] || '');
+      setCiclo(row['Ciclo Or\u00e7ament\u00e1rio'] || '');
+      if (row['Frente de Neg\u00f3cio']) setSolucao(row['Frente de Neg\u00f3cio']);
+      if (row['Produto Principal']) setProduto(row['Produto Principal']);
       setShowMoskit(false);
     }
   }), /*#__PURE__*/React.createElement("section", null, /*#__PURE__*/React.createElement("div", {
@@ -12313,9 +11999,7 @@ function ProjectModal({
     className: "text-xs text-slate-600"
   }, syncToSP ? '📋 Adicionar ao SharePoint (List_Pulse)' : '🗂️ Salvar apenas na ferramenta')) : /*#__PURE__*/React.createElement("p", {
     className: "text-xs text-slate-400"
-  }, isExistingSP ? '💾 Salva no SharePoint + distribução no arquivo' : isExistingLocal ? '🗂️ Salva no arquivo compartilhado (alocacao_dist.json)' : '⚠️ Sem conexão — visível só nesta sessão'), formError && /*#__PURE__*/React.createElement("p", {
-    className: "text-xs text-red-600 font-semibold"
-  }, "⚠ ", formError), /*#__PURE__*/React.createElement("div", {
+  }, isExistingSP ? '💾 Salva no SharePoint + distribução no arquivo' : isExistingLocal ? '🗂️ Salva no arquivo compartilhado (alocacao_dist.json)' : '⚠️ Sem conexão — visível só nesta sessão'), /*#__PURE__*/React.createElement("div", {
     className: "flex gap-2 ml-auto"
   }, /*#__PURE__*/React.createElement("button", {
     onClick: onClose,
@@ -15766,14 +15450,6 @@ function ModuleProjectModal({
   const [codigoProposta, setCodigoProposta] = useState(project?.codigoProposta || '');
   const [pedra, setPedra] = useState(project?.pedra || '');
   const [respPedra, setRespPedra] = useState(project?.respPedra || '');
-  const [publico, setPublico] = useState(project?.publico || '');
-  const [tipoProg, setTipoProg] = useState(project?.tipoProg || '');
-  // ID Moskit + preenchimento automático (todos os campos continuam editáveis)
-  const [idMoskit, setIdMoskit] = useState(project?.idMoskit || '');
-  const [moskitRows, setMoskitRows] = useState([]);
-  const [moskitInfo, setMoskitInfo] = useState(null);
-  const [formError, setFormError] = useState('');
-  const moskitAutoRef = React.useRef(false);
   // FI extras
   const [qtdVagas, setQtdVagas] = useState(project?.qtdVagas || '');
   const [ka, setKa] = useState(project?.ka || '');
@@ -15798,70 +15474,14 @@ function ModuleProjectModal({
         skipEmptyLines: true
       });
       if (!parsed?.data?.length) return;
-      setMoskitRows(parsed.data);
       const keys = Object.keys(parsed.data[0]);
       const empCol = keys.find(k => k.toLowerCase().includes('empresa'));
       if (empCol) setMoskitClients([...new Set(parsed.data.map(r => (r[empCol] || '').trim()).filter(Boolean))].sort());
     }).catch(() => {});
   }, [clientId, tenantId]);
-  const mskCols = React.useMemo(() => moskitDetectCols(moskitRows.length ? Object.keys(moskitRows[0]) : []), [moskitRows]);
-  const moskitProdutos = React.useMemo(() => mskCols.produto ? [...new Set(moskitRows.map(r => String(r[mskCols.produto] || '').trim()).filter(Boolean))].sort() : [], [moskitRows, mskCols]);
-  // overwrite=true (novo projeto via "Buscar no Moskit"): substitui; false: só preenche campos VAZIOS (nunca sobrescreve o que já está salvo)
-  function applyMoskitRow(row, overwrite) {
-    const c = moskitDetectCols(Object.keys(row || {}));
-    const get = k => k ? String(row[k] == null ? '' : row[k]).trim() : '';
-    const fill = (cur, setter, val) => { if (val && (overwrite || !String(cur || '').trim())) setter(val); };
-    const idv = get(c.id);
-    if (idv) setIdMoskit(idv);
-    if (overwrite) {
-      setTitle(get(c.nome) || '');
-      setCiclo(get(c.ciclo) || '');
-      setProduto(get(c.produto));
-      setCodigoProposta(get(c.codigo));
-    } else {
-      fill(title, setTitle, get(c.nome));
-      fill(ciclo, setCiclo, get(c.ciclo));
-      fill(produto, setProduto, get(c.produto));
-      fill(codigoProposta, setCodigoProposta, get(c.codigo));
-    }
-    const fr = get(c.frente);
-    if (fr && (overwrite || !String(solucao || '').trim())) setSolucao(fr);
-    // O Moskit tem prioridade: usa a opção da lista quando casa; senão usa o valor do Moskit como está
-    const pubV = get(c.publico);
-    const pubM = pubV ? (moskitPickChoice(pubV, spChoices?.Publico || _publico) || pubV) : '';
-    if (overwrite) setPublico(pubM);else if (pubM && !publico) setPublico(pubM);
-    const tipV = get(c.tipo);
-    const tipM = tipV ? (moskitPickChoice(tipV, spChoices?.Tipo_Programa || _tipoProg) || tipV) : '';
-    if (overwrite) setTipoProg(tipM);else if (tipM && !tipoProg) setTipoProg(tipM);
-    setMoskitInfo({ ok: true, msg: 'Vinculado ao Moskit' + (get(c.nome) ? ': ' + get(c.nome) : '') + (idv ? ' (ID ' + idv + ')' : '') });
-  }
-  function lookupMoskitId() {
-    const id = String(idMoskit || '').trim();
-    if (!id) { setMoskitInfo(null); return; }
-    if (!moskitRows.length) { setMoskitInfo({ ok: false, msg: 'Base do Moskit ainda não carregada.' }); return; }
-    const row = moskitRows.find(r => String(r[mskCols.id] || '').trim() === id);
-    if (!row) { setMoskitInfo({ ok: false, msg: 'ID não encontrado na base do Moskit — preencha os campos manualmente.' }); return; }
-    applyMoskitRow(row, false);
-  }
-  // Projeto já vinculado: ao abrir, completa só os campos vazios com os dados do Moskit
-  useEffect(() => {
-    if (moskitAutoRef.current || !moskitRows.length) return;
-    moskitAutoRef.current = true;
-    if (project?.idMoskit && String(project.idMoskit).trim()) {
-      const row = moskitRows.find(r => String(r[mskCols.id] || '').trim() === String(project.idMoskit).trim());
-      if (row) applyMoskitRow(row, false);else setMoskitInfo({ ok: false, msg: 'ID ' + project.idMoskit + ' não encontrado na base do Moskit.' });
-    }
-  }, [moskitRows]);
   const [syncToSP, setSyncToSP] = useState(!project || !!project?.spId || isSpConnected && !project?.id);
   function handleSave() {
     if (!title.trim()) return;
-    if (!codigoProposta.trim()) {
-      setFormError('Código Proposta é obrigatório.');
-      const el = document.getElementById('mod-codigo-proposta');
-      if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); }
-      return;
-    }
-    setFormError('');
     const filteredPhases = {};
     PHASES.forEach(ph => {
       filteredPhases[ph.key] = {
@@ -15884,9 +15504,6 @@ function ModuleProjectModal({
       trimestre,
       semestre,
       codigoProposta: codigoProposta.trim(),
-      idMoskit: String(idMoskit || '').trim(),
-      publico,
-      tipoProg,
       pedra,
       respPedra,
       qtdVagas: Number(qtdVagas) || 0,
@@ -15913,7 +15530,7 @@ function ModuleProjectModal({
     className: "text-lg font-bold text-slate-800"
   }, t(isNew ? 'modalNew' : 'modalEdit'), " — ", moduleConfig?.label)), /*#__PURE__*/React.createElement("div", {
     className: "flex items-center gap-2"
-  }, /*#__PURE__*/React.createElement("button", {
+  }, isNew && /*#__PURE__*/React.createElement("button", {
     type: "button",
     onClick: () => setShowMoskit(true),
     className: "text-xs text-indigo-600 hover:text-indigo-800 font-semibold border border-indigo-200 px-2.5 py-1 rounded-lg hover:bg-indigo-50 transition flex items-center gap-1"
@@ -15925,7 +15542,10 @@ function ModuleProjectModal({
     tenantId: tenantId,
     onClose: () => setShowMoskit(false),
     onSelect: row => {
-      applyMoskitRow(row, isNew);
+      setTitle(row['Nome'] || '');
+      setCiclo(row['Ciclo Orçamentário'] || '');
+      if (row['Frente de Negócio']) setSolucao(row['Frente de Negócio']);
+      if (row['Produto Principal']) setProduto(row['Produto Principal']);
       setShowMoskit(false);
     }
   }), /*#__PURE__*/React.createElement("div", {
@@ -15974,15 +15594,8 @@ function ModuleProjectModal({
   }, t('produto')), /*#__PURE__*/React.createElement("input", {
     value: produto,
     onChange: e => setProduto(e.target.value),
-    list: "modProdutoDL",
-    className: cls,
-    placeholder: "Vem do Moskit — editável"
-  }), /*#__PURE__*/React.createElement("datalist", {
-    id: "modProdutoDL"
-  }, moskitProdutos.map(v => /*#__PURE__*/React.createElement("option", {
-    key: v,
-    value: v
-  })))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: cls
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
   }, t('status')), /*#__PURE__*/React.createElement("select", {
     value: status,
@@ -16028,64 +15641,11 @@ function ModuleProjectModal({
     value: o
   }, o)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
-  }, t('codigo'), " ", /*#__PURE__*/React.createElement("span", {
-    className: "text-red-500"
-  }, "*")), /*#__PURE__*/React.createElement("input", {
-    id: "mod-codigo-proposta",
+  }, t('codigo')), /*#__PURE__*/React.createElement("input", {
     value: codigoProposta,
-    onChange: e => {
-      setCodigoProposta(e.target.value);
-      if (formError) setFormError('');
-    },
-    className: formError ? 'w-full border border-red-400 bg-red-50 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-200' : cls,
-    placeholder: "Obrigatório"
-  }), formError && /*#__PURE__*/React.createElement("p", {
-    className: "text-xs mt-1 text-red-600"
-  }, formError)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    className: "block text-xs font-medium text-slate-600 mb-1"
-  }, "ID Moskit"), /*#__PURE__*/React.createElement("input", {
-    value: idMoskit,
-    onChange: e => {
-      setIdMoskit(e.target.value);
-      setMoskitInfo(null);
-    },
-    onBlur: lookupMoskitId,
-    onKeyDown: e => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        lookupMoskitId();
-      }
-    },
-    inputMode: "numeric",
-    className: cls,
-    placeholder: "ID do negócio no Moskit"
-  }), moskitInfo && /*#__PURE__*/React.createElement("p", {
-    className: `text-xs mt-1 ${moskitInfo.ok ? 'text-emerald-600' : 'text-amber-600'}`
-  }, moskitInfo.msg), !_idMoskitField && /*#__PURE__*/React.createElement("p", {
-    className: "text-xs mt-1 text-amber-600"
-  }, "A coluna ID_Moskit ainda não existe na List_Pulse — o ID não será gravado até ela ser criada.")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    className: "block text-xs font-medium text-slate-600 mb-1"
-  }, "Público"), /*#__PURE__*/React.createElement("select", {
-    value: publico,
-    onChange: e => setPublico(e.target.value),
+    onChange: e => setCodigoProposta(e.target.value),
     className: cls
-  }, /*#__PURE__*/React.createElement("option", {
-    value: ""
-  }, "—"), withCurrentOption(spChoices?.Publico || _publico, publico).map(o => /*#__PURE__*/React.createElement("option", {
-    key: o,
-    value: o
-  }, o)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
-    className: "block text-xs font-medium text-slate-600 mb-1"
-  }, "Tipo de Programa"), /*#__PURE__*/React.createElement("select", {
-    value: tipoProg,
-    onChange: e => setTipoProg(e.target.value),
-    className: cls
-  }, /*#__PURE__*/React.createElement("option", {
-    value: ""
-  }, "—"), withCurrentOption(spChoices?.Tipo_Programa || _tipoProg, tipoProg).map(o => /*#__PURE__*/React.createElement("option", {
-    key: o,
-    value: o
-  }, o)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-medium text-slate-600 mb-1"
   }, t('pedra')), /*#__PURE__*/React.createElement("select", {
     value: pedra,
@@ -17655,8 +17215,6 @@ function NpsView({
   const [excelLoading, setExcelLoading] = useState(false);
   const [excelError, setExcelError] = useState(null);
   const [excelLoaded, setExcelLoaded] = useState(false);
-  // NPS clientes via SurveyMonkey (ciclo 2026/2027+): { byName, falhas } | null
-  const [cliNpsSM, setCliNpsSM] = useState(null);
 
   // ── CLI: Filtros (multi-select — arrays) ──
   const [fCiclo, setFCiclo] = useState([]);
@@ -17873,10 +17431,6 @@ function NpsView({
     setExcelLoading(true);
     setExcelError(null);
     try {
-      // NPS do survey carrega em paralelo e independente do Excel (se um falhar, o outro segue)
-      loadClientNpsSM()
-        .catch(e => ({ byName: {}, falhas: ['SurveyMonkey: ' + e.message] }))
-        .then(setCliNpsSM);
       const [data, ebRows, unifRows] = await Promise.all([
         fetchExcelSheet(clientId, tenantId, NPS_CLI_REL, null),
         loadEBSMResponses().catch(() => []),
@@ -17951,19 +17505,6 @@ function NpsView({
     setCandProg('');
   }
 
-  // ── Exceção de ciclo do NPS (somente aba A&S + EB): campo "Considerar em outro ciclo" (seção Pesquisas da Pulse) ──
-  // Quando preenchido, o programa conta neste módulo no ciclo escolhido, sem alterar Ciclo_Orcamentario.
-  const npsExcDe = p => {
-    if (tab !== 'as_eb') return null;
-    const v = String((p.pulseData || {})[NPS_CICLO_ALT_KEY] || '').trim();
-    const m = v.match(/(\d{4})\D+(\d{4})/);
-    return m ? { ciclo: m[1] + '/' + m[2] } : null;
-  };
-  const cicloNps = p => {
-    const e = npsExcDe(p);
-    return e && e.ciclo ? e.ciclo : p.ciclo;
-  };
-
   // ── CLI: Projetos filtrados ──
   const filteredProjects = useMemo(() => {
     let ps = projects;
@@ -17985,7 +17526,7 @@ function NpsView({
       ps = ps.filter(p => (p.solucao || '').toLowerCase().includes('latam'));
     }
     // Filtros de coluna
-    if (fCiclo.length) ps = ps.filter(p => fCiclo.includes(cicloNps(p)));
+    if (fCiclo.length) ps = ps.filter(p => fCiclo.includes(p.ciclo));
     if (fSemestre.length) ps = ps.filter(p => fSemestre.includes(p.semestre));
     if (fGsc.length) ps = ps.filter(p => fGsc.includes(p.ka));
     if (fHead.length) ps = ps.filter(p => [p.head1, p.head2, p.head3].some(h => fHead.includes(h || '')));
@@ -18001,29 +17542,7 @@ function NpsView({
     const elegiveis = filteredProjects.filter(p => npsEligivel(p, tab));
     const rows = [];
     const comPesquisaSet = new Set();
-    const progSurvey = new Set();
-    const progPulse = new Set();
     for (const p of elegiveis) {
-      // Ciclo 2026/2027+ (aba A&S + EB): survey tem prioridade; se houver nota, ignora a Pulse
-      const anoIni = cicloAnoInicio(cicloNps(p));
-      const usaSM = tab === 'as_eb' && cliNpsSM && anoIni !== null && anoIni >= NPS_SM_CICLO_INICIO;
-      const sm = usaSM ? cliNpsSM.byName[normColetorNome(p.title)] : null;
-      if (sm && sm.notas.length) {
-        sm.notas.forEach((num, i) => {
-          rows.push({
-            cliente: p.client,
-            programa: p.title,
-            etapa: p.status,
-            resposta: i + 1,
-            nota: num,
-            classe: num >= 9 ? 'Promotor' : num >= 7 ? 'Neutro' : 'Detrator',
-            fonte: 'Survey'
-          });
-        });
-        comPesquisaSet.add(p.id);
-        progSurvey.add(p.id);
-        continue;
-      }
       for (let n = 1; n <= 3; n++) {
         const raw = p.pulseData ? p.pulseData[`NPS_cliente_${n}`] : undefined;
         const num = raw !== '' && raw !== null && raw !== undefined ? Number(raw) : NaN;
@@ -18034,11 +17553,9 @@ function NpsView({
             etapa: p.status,
             resposta: n,
             nota: num,
-            classe: num >= 9 ? 'Promotor' : num >= 7 ? 'Neutro' : 'Detrator',
-            fonte: 'Pulse'
+            classe: num >= 9 ? 'Promotor' : num >= 7 ? 'Neutro' : 'Detrator'
           });
           comPesquisaSet.add(p.id);
-          progPulse.add(p.id);
         }
       }
     }
@@ -18067,23 +17584,9 @@ function NpsView({
       pctNeu,
       pctDet,
       rows,
-      semPesquisa,
-      progSurvey: progSurvey.size,
-      progPulse: progPulse.size,
-      ajustados: filteredProjects.filter(p => { const e = npsExcDe(p); return e && e.ciclo && e.ciclo !== p.ciclo; })
+      semPesquisa
     };
-  }, [filteredProjects, tab, cliNpsSM]);
-
-
-  // ── NPS SurveyMonkey: coletores com resposta recente que não batem com nenhum Nome_Programa da Pulse ──
-  const coletoresSemPrograma = useMemo(() => {
-    if (!cliNpsSM) return [];
-    const titulos = new Set(projects.map(p => normColetorNome(p.title)));
-    return Object.entries(cliNpsSM.byName)
-      .filter(([k, v]) => !titulos.has(k) && v.ultima >= '2026-07-01')
-      .map(([k, v]) => v)
-      .sort((a, b) => a.nome.localeCompare(b.nome));
-  }, [cliNpsSM, projects]);
+  }, [filteredProjects, tab]);
 
   // ── CLI: Opções de filtros (sobre todos os projetos) ──
   const cicloOpts = useMemo(() => [...new Set(projects.map(p => p.ciclo).filter(Boolean))].sort().filter(c => c !== '2024/2025'), [projects]);
@@ -18445,41 +17948,7 @@ function NpsView({
     style: {
       color: k.color
     }
-  }, k.sub)))), tab === 'as_eb' && /*#__PURE__*/React.createElement("div", {
-    className: "text-xs text-slate-500 mb-4 flex flex-wrap items-center gap-x-4 gap-y-1"
-  }, cliNpsSM === null ? /*#__PURE__*/React.createElement("span", null, excelLoading || !excelLoaded ? "⏳ Carregando NPS do SurveyMonkey…" : "NPS do SurveyMonkey indisponível — usando apenas a Pulse") : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", null, "Fonte do NPS: ", /*#__PURE__*/React.createElement("b", {
-    className: "text-slate-700"
-  }, cliMetrics.progSurvey), " programa(s) via SurveyMonkey · ", /*#__PURE__*/React.createElement("b", {
-    className: "text-slate-700"
-  }, cliMetrics.progPulse), " via Pulse"), /*#__PURE__*/React.createElement("span", {
-    className: "text-slate-400"
-  }, "Ciclo ", NPS_SM_CICLO_INICIO, "/", NPS_SM_CICLO_INICIO + 1, " em diante: survey tem prioridade, Pulse só se o programa não tiver nota no survey"), cliNpsSM.falhas && cliNpsSM.falhas.length > 0 && /*#__PURE__*/React.createElement("span", {
-    className: "text-amber-600 font-medium",
-    title: cliNpsSM.falhas.join(' | ')
-  }, "⚠ ", cliNpsSM.falhas.length, " pesquisa(s) do SurveyMonkey não carregaram"))), tab === 'as_eb' && /*#__PURE__*/React.createElement("div", {
-    className: "text-xs mb-4 flex flex-wrap items-center gap-x-4 gap-y-1"
-  }, !npsCicloAltDisponivel() ? /*#__PURE__*/React.createElement("span", {
-    className: "text-slate-400"
-  }, "Campo \"Considerar em outro ciclo\" ainda não existe na List_Pulse") : /*#__PURE__*/React.createElement("span", {
-    className: "text-slate-500"
-  }, "Considerar em outro ciclo: ", /*#__PURE__*/React.createElement("b", {
-    className: "text-slate-700"
-  }, cliMetrics.ajustados.length), " programa(s) contando neste filtro com ciclo diferente do da Pulse", cliMetrics.ajustados.length > 0 && /*#__PURE__*/React.createElement("span", {
-    className: "text-slate-400",
-    title: cliMetrics.ajustados.map(p => p.title + ' (Pulse: ' + p.ciclo + ' → NPS: ' + cicloNps(p) + ')').join('\n')
-  }, " — passe o mouse para ver quais"))), coletoresSemPrograma.length > 0 && tab === 'as_eb' && /*#__PURE__*/React.createElement("div", {
-    className: "bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 mb-4 text-xs text-amber-800"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "font-bold mb-1"
-  }, "⚠ ", coletoresSemPrograma.length, " coletor(es) do SurveyMonkey com NPS recente não batem com nenhum Nome_Programa da Pulse"), /*#__PURE__*/React.createElement("div", {
-    className: "text-amber-700 mb-1"
-  }, "Ajuste o nome do coletor para ficar idêntico ao programa na Pulse:"), /*#__PURE__*/React.createElement("ul", {
-    className: "list-disc pl-5 space-y-0.5"
-  }, coletoresSemPrograma.map(c => /*#__PURE__*/React.createElement("li", {
-    key: c.nome
-  }, c.nome, " ", /*#__PURE__*/React.createElement("span", {
-    className: "text-amber-600"
-  }, "(", c.notas.length, " resposta(s) · ", c.pesquisa, ")"))))), cliMetrics.elegiveis > 0 && /*#__PURE__*/React.createElement("div", {
+  }, k.sub)))), cliMetrics.elegiveis > 0 && /*#__PURE__*/React.createElement("div", {
     className: "grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5"
   }, /*#__PURE__*/React.createElement("div", {
     className: "bg-white rounded-xl border border-slate-200 p-4 flex flex-col items-center justify-center gap-3"
@@ -18553,7 +18022,7 @@ function NpsView({
     className: "text-slate-400 text-sm text-center"
   }, "Nenhuma resposta NPS encontrada", /*#__PURE__*/React.createElement("div", {
     className: "text-xs mt-1 text-slate-300"
-  }, tab === 'as_eb' ? "Verifique o nome do coletor no SurveyMonkey ou NPS_cliente_1/2/3 na Pulse" : "Verifique se NPS_cliente_1/2/3 estão preenchidos")))), cliMetrics.rows.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, "Verifique se NPS_cliente_1/2/3 estão preenchidos")))), cliMetrics.rows.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "bg-white rounded-2xl border border-slate-200 overflow-hidden mb-5"
   }, /*#__PURE__*/React.createElement("div", {
     className: "px-5 py-3 border-b border-slate-100 flex items-center justify-between"
@@ -18567,7 +18036,7 @@ function NpsView({
     className: "w-full text-sm"
   }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
     className: "bg-slate-50"
-  }, ['Cliente', 'Programa', 'Resposta Nº', 'Nota', 'Classificação', 'Fonte'].map(h => /*#__PURE__*/React.createElement("th", {
+  }, ['Cliente', 'Programa', 'Resposta Nº', 'Nota', 'Classificação'].map(h => /*#__PURE__*/React.createElement("th", {
     key: h,
     className: "px-3 py-2 text-left text-xs font-semibold text-slate-500 whitespace-nowrap sticky top-0 bg-slate-50"
   }, h)))), /*#__PURE__*/React.createElement("tbody", {
@@ -18592,9 +18061,7 @@ function NpsView({
       className: "px-3 py-2 w-28"
     }, /*#__PURE__*/React.createElement("span", {
       className: `text-xs px-2 py-0.5 rounded-full font-medium ${cc}`
-    }, cls)), /*#__PURE__*/React.createElement("td", {
-      className: "px-3 py-2 text-xs text-slate-500 whitespace-nowrap"
-    }, r.fonte === 'Survey' ? "SurveyMonkey" : "Pulse"));
+    }, cls)));
   }))))), cliMetrics.semPesquisa.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "bg-white rounded-2xl border border-amber-200 overflow-hidden mb-5"
   }, /*#__PURE__*/React.createElement("div", {
@@ -18633,7 +18100,7 @@ function NpsView({
     className: "flex items-center justify-between mb-3 flex-wrap gap-2"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h3", {
     className: "text-sm font-bold text-slate-700"
-  }, "Indicadores da Pesquisa — Excel + SurveyMonkey"),/*#__PURE__*/React.createElement("p", {
+  }, "Indicadores da Pesquisa — Excel"), /*#__PURE__*/React.createElement("p", {
     className: "text-xs text-slate-400 mt-0.5"
   }, "Avaliações por questão · Base_Pesquisa_Cliente_8020.xlsx")), excelData && /*#__PURE__*/React.createElement("div", {
     className: "flex items-center gap-3 flex-wrap"
